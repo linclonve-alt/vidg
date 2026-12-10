@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Record</title>
+<meta name="claude:search" content="A minimal screen recording page. The worker agrees to a short notice, then presses one big Record button. Video is saved in ten-minute segments and uploaded to cloud storage, or saved to Downloads if upload isn’t set up.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f4f5f2;--panel:#fff;--ink:#1d2421;--muted:#66726b;--line:#d8ddd8;--accent:#1f6f54;--rec:#c0392b;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#141a17;--panel:#1d2521;--ink:#e6ece8;--muted:#92a099;--line:#2f3a35;--accent:#4cc79a;--rec:#ff6b5c}}
+:root[data-theme="dark"]{--bg:#141a17;--panel:#1d2521;--ink:#e6ece8;--muted:#92a099;--line:#2f3a35;--accent:#4cc79a;--rec:#ff6b5c}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif;display:flex;align-items:center;justify-content:center;padding:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:28px;max-width:420px;width:100%}
+h1{font:600 22px/1.25 Georgia,serif;margin:0 0 10px}
+p{margin:0 0 12px}.muted{color:var(--muted);font-size:14px}.err{color:var(--rec)}
+label{display:block;font-size:14px;margin:12px 0 4px}
+input[type=text]{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
+.chk{display:flex;gap:8px;align-items:flex-start;font-size:14px;margin:14px 0 18px}.chk input{margin-top:4px}
+.go{width:100%;padding:11px;border-radius:8px;border:0;background:var(--accent);color:#fff;font:600 16px "Segoe UI",system-ui,sans-serif;cursor:pointer}
+.go:disabled{opacity:.45;cursor:not-allowed}
+:is(input,button):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#app{text-align:center}
+#rb{width:132px;height:132px;border-radius:50%;border:6px solid var(--line);background:var(--panel);color:var(--ink);font:600 18px "Segoe UI",system-ui,sans-serif;cursor:pointer;margin:18px 0 14px;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+#rb::before{content:"";width:16px;height:16px;border-radius:50%;background:var(--rec)}
+#rb.on{border-color:var(--rec);background:var(--rec);color:#fff}
+#rb.on::before{background:#fff;border-radius:3px}
+#rb.on{animation:pulse 1.6s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 10px rgba(192,57,43,.18)}}
+@media (prefers-reduced-motion:reduce){#rb.on{animation:none}}
+#timer{font:600 22px Consolas,"Courier New",monospace;min-height:32px}
+</style>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js"></script>
+</head>
+<body>
+
+<div class="card" id="gate">
+  <h1>Before you start</h1>
+  <p>While you press Record, your screen is recorded. The recording is uploaded to <span id="co"></span> and reviewed only around the moments you submit tasks. You choose which screen to share and can stop at any time.</p>
+  <label for="name">Your name</label>
+  <input type="text" id="name" autocomplete="name">
+  <label class="chk"><input type="checkbox" id="ok"><span>I have read this and agree to be recorded while working.</span></label>
+  <button class="go" id="agree" disabled>Agree and continue</button>
+</div>
+
+<div class="card" id="app" hidden>
+  <p class="muted">Hi, <span id="who"></span></p>
+  <button id="rb" aria-live="polite">Record</button>
+  <div id="timer"></div>
+  <p class="muted" id="msg">Choose your entire screen when asked.</p>
+</div>
+
+<script>
+/* ===== Admin: fill these in (see setup notes). Leave as is to save files to Downloads only. ===== */
+var COMPANY="your company";
+var SEGMENT_MIN=5;
+var VIDEO_KBPS=200; // lower = smaller files (try 120 to 300)
+var CONFIG={apiKey:"AIzaSyDsDEITc4Roz1u1QECgP5RiUEGHpxR7qZs",authDomain:"videp-215f2.firebaseapp.com",projectId:"videp-215f2",storageBucket:"videp-215f2.firebasestorage.app",messagingSenderId:"171940835838",appId:"1:171940835838:web:7414bbda30089dc68990af"};
+/* ================================================================================================ */
+(function(){
+function $(i){return document.getElementById(i)}
+function pad(n){return n<10?'0'+n:''+n}
+function stamp(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'_'+pad(d.getHours())+'-'+pad(d.getMinutes())+'-'+pad(d.getSeconds())}
+function msg(t,bad){$('msg').textContent=t;$('msg').className='muted'+(bad?' err':'')}
+$('co').textContent=COMPANY;
+
+var cloud=false;
+try{if(typeof firebase!=='undefined'&&CONFIG.apiKey.indexOf('YOUR_')!==0){firebase.initializeApp(CONFIG);cloud=true}}catch(e){}
+
+var name='';try{$('name').value=localStorage.getItem('rec_name')||''}catch(e){}
+function gate(){$('agree').disabled=!($('name').value.trim()&&$('ok').checked)}
+$('name').addEventListener('input',gate);$('ok').addEventListener('change',gate);gate();
+$('agree').addEventListener('click',function(){
+  name=$('name').value.trim();try{localStorage.setItem('rec_name',name)}catch(e){}
+  $('who').textContent=name;$('gate').hidden=true;$('app').hidden=false;
+});
+
+var stream=null,rec=null,active=false,seg=null,tick=null,t0=0,part=0,segStart=null,chunks=[],pending=0,sent=0;
+
+function local(blob,fn){var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=fn;document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(a.href)},60000)}
+function ship(blob,fn){
+  if(!cloud){local(blob,fn);msg('Saved to Downloads.');return}
+  pending++;msg('Uploading…');
+  var ready=firebase.auth().currentUser?Promise.resolve():firebase.auth().signInAnonymously();
+  ready.then(function(){return firebase.storage().ref('recordings/'+fn).put(blob,{contentType:'video/webm'})})
+   .then(function(){sent++;msg('Uploaded '+sent+' file'+(sent>1?'s':'')+'.')})
+   .catch(function(){local(blob,fn);msg('Upload failed. File saved to Downloads, please send it to your manager.',true)})
+   .then(function(){pending--});
+}
+function save(){
+  if(!chunks.length)return;
+  part++;
+  var who=name.replace(/[^\w-]+/g,'_')||'worker';
+  var secs=Math.max(1,Math.round((Date.now()-segStart)/1000));
+  ship(new Blob(chunks,{type:'video/webm'}),who+'_'+stamp(segStart)+'_p'+part+'_d'+secs+'.webm');
+}
+function begin(){
+  chunks=[];segStart=new Date();
+  var mt=MediaRecorder.isTypeSupported('video/webm;codecs=vp9')?'video/webm;codecs=vp9':'video/webm';
+  rec=new MediaRecorder(stream,{mimeType:mt,videoBitsPerSecond:VIDEO_KBPS*1000});
+  rec.ondataavailable=function(e){if(e.data&&e.data.size)chunks.push(e.data)};
+  rec.onstop=function(){save();if(active&&stream&&stream.active)begin();else done()};
+  rec.start(1000);
+  seg=setTimeout(function(){if(rec.state==='recording')rec.stop()},SEGMENT_MIN*60000);
+}
+function done(){
+  clearTimeout(seg);clearInterval(tick);
+  if(stream)stream.getTracks().forEach(function(t){t.stop()});
+  stream=null;active=false;$('rb').classList.remove('on');$('rb').textContent='Record';$('timer').textContent='';
+}
+function stopAll(){active=false;clearTimeout(seg);if(rec&&rec.state==='recording')rec.stop();else done()}
+
+function start(){
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getDisplayMedia){msg('This browser cannot record the screen. Use a recent Chrome, Edge or Firefox.',true);return}
+  navigator.mediaDevices.getDisplayMedia({video:{frameRate:3,width:{max:1280},height:{max:720}},audio:false}).then(function(s){
+    stream=s;active=true;part=0;sent=0;t0=Date.now();
+    s.getVideoTracks()[0].addEventListener('ended',function(){if(active)stopAll()});
+    $('rb').classList.add('on');$('rb').textContent='Stop';msg('Recording. Keep this tab open.');
+    tick=setInterval(function(){var x=Math.floor((Date.now()-t0)/1000);$('timer').textContent=pad(Math.floor(x/3600))+':'+pad(Math.floor(x%3600/60))+':'+pad(x%60)},1000);
+    begin();
+  }).catch(function(){msg('Screen sharing was cancelled.',true)});
+}
+$('rb').addEventListener('click',function(){active?stopAll():start()});
+window.addEventListener('beforeunload',function(e){if(active||pending>0){e.preventDefault();e.returnValue=''}});
+})();
+</script>
+</body>
+</html>

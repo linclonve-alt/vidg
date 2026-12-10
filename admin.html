@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Admin</title>
+<meta name="claude:search" content="An admin dashboard that signs in with a password, lists screen recordings uploaded by workers, and for each submit time you paste, shows the matching moment from every worker’s recording side by side so you can see who submitted.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f4f5f2;--panel:#fff;--ink:#1d2421;--muted:#66726b;--line:#d8ddd8;--accent:#1f6f54;--warn:#b4411f;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#141a17;--panel:#1d2521;--ink:#e6ece8;--muted:#92a099;--line:#2f3a35;--accent:#4cc79a;--warn:#ff8a5c}}
+:root[data-theme="dark"]{--bg:#141a17;--panel:#1d2521;--ink:#e6ece8;--muted:#92a099;--line:#2f3a35;--accent:#4cc79a;--warn:#ff8a5c}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+main{max-width:1000px;margin:0 auto;padding:24px 16px 48px}
+h1{font:600 26px/1.2 Georgia,serif;margin:0 0 14px}h2{font-size:17px;margin:0 0 8px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+label{display:block;font-size:14px;margin:8px 0 3px}
+input,textarea,button{font:inherit;color:var(--ink)}
+input[type=text],input[type=email],input[type=password],input[type=number],textarea{width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}@media (max-width:640px){.grid{grid-template-columns:1fr}}
+button{padding:8px 16px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer;font-weight:600;margin:8px 8px 0 0}
+button.alt{background:var(--panel);color:var(--ink);border-color:var(--line);font-weight:400}
+button.on{border-color:var(--accent);outline:2px solid var(--accent)}
+:is(input,textarea,button):focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.muted{color:var(--muted);font-size:14px}.err{color:var(--warn);font-size:14px}
+.hits{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.hits button{margin:0;padding:5px 10px}
+.clips{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-top:10px}
+.clips p{margin:0 0 4px;font-weight:600}video{width:100%;background:#000;border-radius:8px}
+.scroll{overflow-x:auto;max-height:300px;overflow-y:auto}table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:4px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+button.danger{background:var(--warn);border-color:var(--warn);margin-top:12px}
+</style>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js"></script>
+</head>
+<body>
+<main>
+<section class="panel" id="login" style="max-width:380px;margin:60px auto">
+  <h1>Admin sign in</h1>
+  <label for="em">Email</label><input type="email" id="em" autocomplete="username">
+  <label for="pw">Password</label><input type="password" id="pw" autocomplete="current-password">
+  <button id="google">Sign in with Google</button><button class="alt" id="signin">Use email and password</button>
+  <p class="err" id="lerr"></p>
+</section>
+
+<div id="app" hidden>
+  <h1>Submit review</h1>
+  <section class="panel">
+    <h2>Uploaded recordings</h2>
+    <p class="muted" id="sum">Loading…</p>
+    <div class="scroll"><table id="ft"></table></div>
+    <button class="alt" id="dl">Download selected</button><button class="alt" id="dd">Download and delete</button><button class="alt" id="del">Delete selected</button>
+    <button class="alt" id="reload">Refresh</button><button class="alt" id="out">Sign out</button>
+    <p class="muted" id="fmsg"></p>
+  </section>
+  <section class="panel">
+    <h2>Submit times</h2>
+    <label for="times">Paste the submit time column from the platform export, one per line</label>
+    <textarea id="times" rows="5" placeholder="2026-12-10 09:14:32"></textarea>
+    <div class="grid">
+      <div><label for="lead">Seconds before</label><input type="number" id="lead" value="10" min="0"></div>
+      <div><label for="after">Seconds after</label><input type="number" id="after" value="5" min="0"></div>
+      <div><label for="off">Hours to add to export times</label><input type="number" id="off" value="0" step="0.5"></div>
+    </div>
+    <button id="find">Find submits</button>
+    <p class="muted" id="info"></p>
+    <div class="hits" id="hits"></div>
+    <button class="danger" id="rev" disabled>Reviewed: delete these recordings</button>
+  </section>
+  <section class="panel" id="view" hidden>
+    <h2 id="cap"></h2>
+    <div class="clips" id="clips"></div>
+    <button class="alt" id="prev">Previous submit</button><button class="alt" id="next">Next submit</button>
+  </section>
+</div>
+</main>
+<script>
+/* ===== Admin: same Firebase config as record.html ===== */
+var CONFIG={apiKey:"AIzaSyDsDEITc4Roz1u1QECgP5RiUEGHpxR7qZs",authDomain:"videp-215f2.firebaseapp.com",projectId:"videp-215f2",storageBucket:"videp-215f2.firebasestorage.app",messagingSenderId:"171940835838",appId:"1:171940835838:web:7414bbda30089dc68990af"};
+/* ====================================================== */
+(function(){
+function $(i){return document.getElementById(i)}
+function pad(n){return n<10?'0'+n:''+n}
+function clock(d){return pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())}
+if(typeof firebase==='undefined'||CONFIG.apiKey.indexOf('YOUR_')===0){$('lerr').textContent='Firebase is not set up yet. Paste your project config into this file.';return}
+firebase.initializeApp(CONFIG);
+var auth=firebase.auth(),files=[],subs=[],cur=-1,poll=null,viewed={};
+var RX=/^(.+)_(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})_p(\d+)_d(\d+)\.webm$/;
+
+$('google').addEventListener('click',function(){
+  $('lerr').textContent='';
+  auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(function(){$('lerr').textContent='Google sign in failed or was closed. Try again.'});
+});
+$('signin').addEventListener('click',function(){
+  $('lerr').textContent='';
+  auth.signInWithEmailAndPassword($('em').value.trim(),$('pw').value).catch(function(){$('lerr').textContent='Sign in failed. Check the email and password.'});
+});
+$('out').addEventListener('click',function(){auth.signOut()});
+auth.onAuthStateChanged(function(u){
+  var ok=!!u&&!u.isAnonymous;$('login').hidden=ok;$('app').hidden=!ok;
+  clearInterval(poll);if(ok){load();poll=setInterval(function(){load(true)},60000)}
+});
+$('reload').addEventListener('click',function(){load(false)});
+
+function fmtMB(b){return (b/1048576).toFixed(1)+' MB'}
+function msg(t){$('fmsg').textContent=t}
+function picked(){return files.filter(function(f){return f.cb&&f.cb.checked})}
+function load(auto){
+  if(auto&&picked().length)return;
+  firebase.storage().ref('recordings').listAll().then(function(r){
+    var list=[];
+    r.items.forEach(function(it){var m=it.name.match(RX);if(!m)return;
+      list.push({ref:it,name:it.name,worker:m[1].replace(/_/g,' '),start:new Date(+m[2],m[3]-1,+m[4],+m[5],+m[6],+m[7]),dur:+m[9],size:0})});
+    return Promise.all(list.map(function(f){return f.ref.getMetadata().then(function(md){f.size=+md.size}).catch(function(){})})).then(function(){files=list;draw()});
+  }).catch(function(){$('sum').textContent='Could not load recordings. Check the Storage rules and that you signed in with the admin email.'});
+}
+function draw(){
+  var total=files.reduce(function(a,f){return a+f.size},0),t=$('ft');
+  $('sum').textContent=files.length?files.length+' files, '+fmtMB(total)+' used.':'No recordings yet.';
+  t.innerHTML='';if(!files.length)return;
+  var hd=document.createElement('tr');
+  hd.innerHTML='<th><input type="checkbox" id="all" aria-label="Select all"></th><th>Worker</th><th>Started</th><th>Length</th><th>Size</th>';
+  t.appendChild(hd);
+  files.slice().sort(function(a,b){return b.start-a.start}).forEach(function(f){
+    var tr=document.createElement('tr'),td=document.createElement('td'),cb=document.createElement('input');
+    cb.type='checkbox';f.cb=cb;td.appendChild(cb);tr.appendChild(td);
+    [f.worker,f.start.toLocaleString(),(Math.round(f.dur/6)/10)+' min',fmtMB(f.size)].forEach(function(x){var c=document.createElement('td');c.textContent=x;tr.appendChild(c)});
+    t.appendChild(tr);
+  });
+  $('all').addEventListener('change',function(){var v=this.checked;files.forEach(function(f){f.cb.checked=v})});
+}
+function saveBlob(b,n){var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=n;document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(a.href)},60000)}
+function dlOne(f){ // true only if a real file was saved
+  return f.ref.getDownloadURL().then(function(url){
+    return fetch(url).then(function(r){if(!r.ok)throw 0;return r.blob()}).then(function(b){saveBlob(b,f.name);return true})
+      .catch(function(){window.open(url,'_blank');return false});
+  });
+}
+function dlAll(list){
+  var ok=[];
+  return list.reduce(function(c,f,i){return c.then(function(){msg('Downloading '+(i+1)+' of '+list.length+'…');return dlOne(f)}).then(function(r){if(r)ok.push(f)})},Promise.resolve()).then(function(){return ok});
+}
+function delAll(list){
+  return Promise.all(list.map(function(f){return f.ref.delete()}))
+    .then(function(){msg('Deleted '+list.length+' file'+(list.length>1?'s':'')+'.');return true})
+    .catch(function(){msg('Some files could not be deleted. Check that the Storage rules allow the admin to delete.');return false})
+    .then(function(ok){load(false);return ok});
+}
+$('dl').addEventListener('click',function(){var p=picked();if(!p.length){msg('Select files first.');return}
+  dlAll(p).then(function(ok){msg(ok.length===p.length?'Downloaded '+ok.length+' files. Check your Downloads folder.':ok.length+' of '+p.length+' saved as files. The rest opened in a new tab because downloads are not enabled yet (see setup).')})});
+$('del').addEventListener('click',function(){var p=picked();if(!p.length){msg('Select files first.');return}
+  if(confirm('Permanently delete '+p.length+' file(s) from Firebase? This cannot be undone.'))delAll(p)});
+$('dd').addEventListener('click',function(){var p=picked();if(!p.length){msg('Select files first.');return}
+  if(!confirm('Download '+p.length+' file(s), then delete them from Firebase?'))return;
+  dlAll(p).then(function(ok){
+    if(!ok.length){msg('Nothing was saved, so nothing was deleted. Downloads are not enabled yet (see setup).');return}
+    msg('Saved '+ok.length+' of '+p.length+'. Deleting the saved ones…');delAll(ok)})});
+
+$('find').addEventListener('click',function(){
+  var off=(+$('off').value||0)*3600000,bad=0;subs=[];viewed={};$('rev').disabled=true;$('hits').innerHTML='';$('view').hidden=true;
+  $('times').value.split('\n').map(function(x){return x.trim()}).filter(Boolean).forEach(function(line){
+    var d=new Date(line);if(isNaN(d)){bad++;return}
+    d=new Date(d.getTime()+off);
+    var by={};files.forEach(function(f){var t=(d-f.start)/1000;
+      if(t>=0&&t<=f.dur+2){var c=by[f.worker];if(!c||f.start>c.start)by[f.worker]=f}});
+    subs.push({d:d,cover:Object.keys(by).map(function(w){return by[w]})});
+  });
+  subs.sort(function(a,b){return a.d-b.d});
+  subs.forEach(function(s,i){
+    var b=document.createElement('button');b.className='alt';
+    b.textContent=s.d.toLocaleDateString()+' '+clock(s.d)+' ('+(s.cover.length?s.cover.length+' screen'+(s.cover.length>1?'s':''):'no footage')+')';
+    b.addEventListener('click',function(){show(i)});$('hits').appendChild(b);
+  });
+  $('rev').disabled=!subs.length;
+  var none=subs.filter(function(s){return!s.cover.length}).length;
+  $('info').textContent=subs.length+' submits found'+(none?', '+none+' with no recording at that time':'')+(bad?', '+bad+' lines unreadable':'')+'.';
+});
+
+function ready(v,cb){
+  v.addEventListener('loadedmetadata',function f(){
+    v.removeEventListener('loadedmetadata',f);
+    if(v.duration===Infinity){v.currentTime=1e101;v.addEventListener('timeupdate',function g(){v.removeEventListener('timeupdate',g);v.currentTime=0;cb()})}
+    else cb();
+  });
+}
+function show(i){
+  if(i<0||i>=subs.length)return;
+  cur=i;viewed[i]=true;var s=subs[i],lead=+$('lead').value||0,aft=+$('after').value||0;
+  var btns=$('hits').children;for(var k=0;k<btns.length;k++)btns[k].className=k===i?'alt on':'alt';
+  $('view').hidden=false;$('clips').innerHTML='';
+  $('cap').textContent='Submit at '+s.d.toLocaleString()+' ('+(i+1)+' of '+subs.length+')';
+  if(!s.cover.length){var p=document.createElement('p');p.className='muted';p.textContent='No worker was recording at this time.';$('clips').appendChild(p);return}
+  s.cover.forEach(function(f){
+    var box=document.createElement('div'),lb=document.createElement('p'),v=document.createElement('video');
+    lb.textContent=f.worker;v.controls=true;v.muted=true;box.appendChild(lb);box.appendChild(v);$('clips').appendChild(box);
+    var at=(s.d-f.start)/1000,from=Math.max(0,at-lead),to=at+aft;
+    f.ref.getDownloadURL().then(function(url){
+      v.preload='auto';v.src=url;
+      ready(v,function(){v.currentTime=from;v.play();v.addEventListener('timeupdate',function(){if(v.currentTime>=to)v.pause()})});
+    });
+  });
+}
+$('rev').addEventListener('click',function(){
+  if(!subs.length)return;
+  var last=subs[subs.length-1].d,del=files.filter(function(f){return f.start<=last});
+  if(!del.length){msg('No recordings to delete.');return}
+  var mb=del.reduce(function(a,f){return a+f.size},0);
+  if(!confirm('Mark as reviewed and permanently delete '+del.length+' recording(s) ('+fmtMB(mb)+') that start at or before '+last.toLocaleString()+'?\n\nYou opened '+Object.keys(viewed).length+' of '+subs.length+' submits.'))return;
+  delAll(del).then(function(ok){
+    if(!ok)return;
+    subs=[];viewed={};$('hits').innerHTML='';$('clips').innerHTML='';$('view').hidden=true;$('rev').disabled=true;
+    $('info').textContent='Reviewed. Recordings deleted.';
+  });
+});
+$('prev').addEventListener('click',function(){show(cur-1)});
+$('next').addEventListener('click',function(){show(cur+1)});
+})();
+</script>
+</body>
+</html>
