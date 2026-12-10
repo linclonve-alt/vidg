@@ -38,7 +38,7 @@ input[type=text]{width:100%;padding:9px 10px;border:1px solid var(--line);border
 
 <div class="card" id="gate">
   <h1>Before you start</h1>
-  <p>While you press Record, your screen is recorded. The recording is uploaded to <span id="co"></span> and reviewed only around the moments you submit tasks. You choose which screen to share and can stop at any time.</p>
+  <p>While you press Record, your screen is recorded. The recording is uploaded to <span id="co"></span> and reviewed only around the moments you submit tasks, by a person and by an automated AI check. Screenshots from those moments are sent to a third-party AI service (Google) for that check, which may use them to improve its products. You choose which screen to share and can stop at any time.</p>
   <label for="name">Your name</label>
   <input type="text" id="name" autocomplete="name">
   <label class="chk"><input type="checkbox" id="ok"><span>I have read this and agree to be recorded while working.</span></label>
@@ -56,7 +56,7 @@ input[type=text]{width:100%;padding:9px 10px;border:1px solid var(--line);border
 /* ===== Admin: fill these in (see setup notes). Leave as is to save files to Downloads only. ===== */
 var COMPANY="your company";
 var SEGMENT_MIN=5;
-var VIDEO_KBPS=120; // lower = smaller files (try 120 to 300)
+var VIDEO_KBPS=300; // lower = smaller files, higher = easier for the AI check to read small text (200 to 500)
 var SUPABASE_URL="https://uohfxdllliofrhsgwvwf.supabase.co";
 var SUPABASE_KEY="sb_publishable_vdlbF8SV7cq1CHsFUujvRQ_0utYUtQI";
 /* ================================================================================================ */
@@ -117,7 +117,7 @@ function stopAll(){active=false;clearTimeout(seg);if(rec&&rec.state==='recording
 
 function start(){
   if(!navigator.mediaDevices||!navigator.mediaDevices.getDisplayMedia){msg('This browser cannot record the screen. Use a recent Chrome, Edge or Firefox.',true);return}
-  navigator.mediaDevices.getDisplayMedia({video:{frameRate:3,width:{max:1280},height:{max:720}},audio:false}).then(function(s){
+  navigator.mediaDevices.getDisplayMedia({video:{frameRate:5,width:{max:1600},height:{max:900},cursor:'always'},audio:false}).then(function(s){
     stream=s;active=true;part=0;sent=0;t0=Date.now();
     s.getVideoTracks()[0].addEventListener('ended',function(){if(active)stopAll()});
     $('rb').classList.add('on');$('rb').textContent='Stop';msg('Recording. Keep this tab open.');

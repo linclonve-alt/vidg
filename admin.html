@@ -28,6 +28,7 @@ button.on{border-color:var(--accent);outline:2px solid var(--accent)}
 .clips{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-top:10px}
 .clips p{margin:0 0 4px;font-weight:600}video{width:100%;background:#000;border-radius:8px}
 .scroll{overflow-x:auto;max-height:300px;overflow-y:auto}table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:4px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+/*res*/.res{font-size:14px;margin-top:4px}.res.ok{color:var(--accent);font-weight:600}.res.bad{color:var(--warn)}
 button.danger{background:var(--warn);border-color:var(--warn);margin-top:12px}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
@@ -61,7 +62,7 @@ button.danger{background:var(--warn);border-color:var(--warn);margin-top:12px}
       <div><label for="after">Seconds after</label><input type="number" id="after" value="5" min="0"></div>
       <div><label for="off">Hours to add to export times</label><input type="number" id="off" value="0" step="0.5"></div>
     </div>
-    <button id="find">Find submits</button>
+    <button id="find">Find submits</button><button class="alt" id="aall" disabled>Analyze all submits with AI</button>
     <p class="muted" id="info"></p>
     <div class="hits" id="hits"></div>
     <button class="danger" id="rev" disabled>Reviewed: delete these recordings</button>
@@ -69,7 +70,7 @@ button.danger{background:var(--warn);border-color:var(--warn);margin-top:12px}
   <section class="panel" id="view" hidden>
     <h2 id="cap"></h2>
     <div class="clips" id="clips"></div>
-    <button class="alt" id="prev">Previous submit</button><button class="alt" id="next">Next submit</button>
+    <button id="ana">Analyze this submit with AI</button><button class="alt" id="prev">Previous submit</button><button class="alt" id="next">Next submit</button>
   </section>
 </div>
 </main>
@@ -161,7 +162,7 @@ $('dd').addEventListener('click',function(){var p=picked();if(!p.length){msg('Se
     msg('Saved '+ok.length+' of '+p.length+'. Deleting the saved ones…');delAll(ok)})});
 
 $('find').addEventListener('click',function(){
-  var off=(+$('off').value||0)*3600000,bad=0;subs=[];viewed={};$('rev').disabled=true;$('hits').innerHTML='';$('view').hidden=true;
+  var off=(+$('off').value||0)*3600000,bad=0;subs=[];viewed={};$('rev').disabled=true;$('aall').disabled=true;$('hits').innerHTML='';$('view').hidden=true;
   $('times').value.split('\n').map(function(x){return x.trim()}).filter(Boolean).forEach(function(line){
     var d=new Date(line);if(isNaN(d)){bad++;return}
     d=new Date(d.getTime()+off);
@@ -172,10 +173,10 @@ $('find').addEventListener('click',function(){
   subs.sort(function(a,b){return a.d-b.d});
   subs.forEach(function(s,i){
     var b=document.createElement('button');b.className='alt';
-    b.textContent=s.d.toLocaleDateString()+' '+clock(s.d)+' ('+(s.cover.length?s.cover.length+' screen'+(s.cover.length>1?'s':''):'no footage')+')';
+    b.textContent=lbl(s);
     b.addEventListener('click',function(){show(i)});$('hits').appendChild(b);
   });
-  $('rev').disabled=!subs.length;
+  $('rev').disabled=!subs.length;$('aall').disabled=!subs.length;
   var none=subs.filter(function(s){return!s.cover.length}).length;
   $('info').textContent=subs.length+' submits found'+(none?', '+none+' with no recording at that time':'')+(bad?', '+bad+' lines unreadable':'')+'.';
 });
@@ -196,7 +197,9 @@ function show(i){
   if(!s.cover.length){var p=document.createElement('p');p.className='muted';p.textContent='No worker was recording at this time.';$('clips').appendChild(p);return}
   s.cover.forEach(function(f){
     var box=document.createElement('div'),lb=document.createElement('p'),v=document.createElement('video');
-    lb.textContent=f.worker;v.controls=true;v.muted=true;box.appendChild(lb);box.appendChild(v);$('clips').appendChild(box);
+    lb.textContent=f.worker;v.controls=true;v.muted=true;v.crossOrigin='anonymous';box.appendChild(lb);box.appendChild(v);
+    var rs=document.createElement('div');rs.className='res';rs.dataset.f=f.name;box.appendChild(rs);if(s.res&&s.res[f.name])renderRes(rs,s.res[f.name]);
+    $('clips').appendChild(box);
     var at=(s.d-f.start)/1000,from=Math.max(0,at-lead),to=at+aft;
     urlOf(f).then(function(url){
       v.preload='auto';v.src=url;
@@ -204,6 +207,83 @@ function show(i){
     });
   });
 }
+/* ===== AI check: frames around each submit time -> Edge Function 'analyze' ===== */
+var OFFS=[-8,-5,-3,-1,1,3,6],busy=false;
+var LBL={submitted:['Submitted','ok'],likely_reload:['Likely reload','bad'],not_on_task:['Not on task','bad'],uncertain:['Uncertain, watch the clip',''],error:['Analysis failed','bad']};
+function lbl(s){
+  var b=s.d.toLocaleDateString()+' '+clock(s.d)+' ('+(s.cover.length?s.cover.length+' screen'+(s.cover.length>1?'s':''):'no footage')+')';
+  if(s.res&&s.cover.length){
+    var who=s.cover.filter(function(f){return s.res[f.name]&&s.res[f.name].verdict==='submitted'}).map(function(f){return f.worker});
+    b+=' → '+(who.length?who.join(', '):'none confirmed');
+  }
+  return b;
+}
+function renderRes(el,r){var l=LBL[r.verdict]||LBL.uncertain;el.className='res '+l[1];el.textContent=l[0]+(r.reason?': '+r.reason:'')}
+function setRes(i,f){
+  var b=$('hits').children[i];if(b)b.textContent=lbl(subs[i]);
+  if(cur!==i||$('view').hidden)return;
+  var els=$('clips').querySelectorAll('.res');
+  for(var k=0;k<els.length;k++)if(els[k].dataset.f===f.name){renderRes(els[k],subs[i].res[f.name]||{verdict:'uncertain'})}
+}
+function seekTo(v,t){return new Promise(function(res){var d=false;function fin(){if(d)return;d=true;v.removeEventListener('seeked',fin);res()}v.addEventListener('seeked',fin);setTimeout(fin,8000);v.currentTime=t})}
+function grabFrames(v,at,dur){
+  var out=[],offs=OFFS.filter(function(o){var t=at+o;return t>=0&&t<=dur+1});
+  return offs.reduce(function(c,o){return c.then(function(){return seekTo(v,Math.max(0,at+o)).then(function(){
+    var w=Math.min(v.videoWidth||1280,1280),h=Math.round(w*(v.videoHeight||720)/(v.videoWidth||1280)),cv=document.createElement('canvas');
+    cv.width=w;cv.height=h;cv.getContext('2d').drawImage(v,0,0,w,h);
+    out.push({t:o,img:cv.toDataURL('image/jpeg',0.6).split(',')[1]});
+  })})},Promise.resolve()).then(function(){return out});
+}
+function loadVideo(f){
+  return urlOf(f).then(function(url){return new Promise(function(res,rej){
+    var v=document.createElement('video'),to=setTimeout(function(){rej(new Error('Video took too long to load'))},30000);
+    v.muted=true;v.crossOrigin='anonymous';v.preload='auto';
+    v.addEventListener('error',function(){clearTimeout(to);rej(new Error('Video failed to load'))});
+    ready(v,function(){clearTimeout(to);res(v)});v.src=url;
+  })});
+}
+function callFn(worker,frames){
+  return sb.functions.invoke('analyze',{body:{worker:worker,frames:frames}}).then(function(r){
+    if(r.error){
+      var c=r.error.context;
+      if(c&&c.json)return c.json().then(function(j){throw new Error(j.error||r.error.message)},function(){throw new Error(r.error.message)});
+      throw r.error;
+    }
+    if(r.data&&r.data.error)throw new Error(r.data.error);
+    return r.data;
+  });
+}
+function analyzeFile(f,s){
+  return loadVideo(f).then(function(v){
+    return grabFrames(v,(s.d-f.start)/1000,f.dur).then(function(fr){v.removeAttribute('src');v.load();return fr});
+  }).then(function(fr){
+    if(fr.length<3)throw new Error('Not enough footage around this time');
+    return new Promise(function(r){setTimeout(r,4000)}).then(function(){return callFn(f.worker,fr)});
+  });
+}
+function runSub(i){
+  var s=subs[i];s.res=s.res||{};
+  return s.cover.reduce(function(c,f){return c.then(function(){
+    s.res[f.name]={verdict:'uncertain',reason:'Analyzing…'};setRes(i,f);
+    return analyzeFile(f,s).then(function(r){s.res[f.name]=r},function(e){s.res[f.name]={verdict:'error',reason:String((e&&e.message)||e).slice(0,160)}}).then(function(){setRes(i,f)});
+  })},Promise.resolve());
+}
+$('ana').addEventListener('click',function(){
+  if(busy||cur<0||!subs[cur])return;
+  if(!subs[cur].cover.length){return}
+  busy=true;$('ana').disabled=true;
+  runSub(cur).then(function(){busy=false;$('ana').disabled=false});
+});
+$('aall').addEventListener('click',function(){
+  if(busy||!subs.length)return;
+  busy=true;$('aall').disabled=true;$('ana').disabled=true;
+  subs.reduce(function(c,s,i){return c.then(function(){$('info').textContent='Analyzing submit '+(i+1)+' of '+subs.length+'…';return runSub(i)})},Promise.resolve()).then(function(){
+    var ok=0,total=0;subs.forEach(function(s){if(!s.cover.length)return;total++;if(s.cover.some(function(f){return s.res&&s.res[f.name]&&s.res[f.name].verdict==='submitted'}))ok++});
+    $('info').textContent='Analysis done. '+ok+' of '+total+' submits with footage were confirmed on at least one screen.';
+    busy=false;$('aall').disabled=false;$('ana').disabled=false;
+  });
+});
+
 $('rev').addEventListener('click',function(){
   if(!subs.length)return;
   var last=subs[subs.length-1].d,del=files.filter(function(f){return f.start<=last});
