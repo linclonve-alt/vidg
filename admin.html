@@ -30,9 +30,7 @@ button.on{border-color:var(--accent);outline:2px solid var(--accent)}
 .scroll{overflow-x:auto;max-height:300px;overflow-y:auto}table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:4px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
 button.danger{background:var(--warn);border-color:var(--warn);margin-top:12px}
 </style>
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 </head>
 <body>
 <main>
@@ -40,7 +38,7 @@ button.danger{background:var(--warn);border-color:var(--warn);margin-top:12px}
   <h1>Admin sign in</h1>
   <label for="em">Email</label><input type="email" id="em" autocomplete="username">
   <label for="pw">Password</label><input type="password" id="pw" autocomplete="current-password">
-  <button id="google">Sign in with Google</button><button class="alt" id="signin">Use email and password</button>
+  <button id="signin">Sign in</button>
   <p class="err" id="lerr"></p>
 </section>
 
@@ -76,30 +74,31 @@ button.danger{background:var(--warn);border-color:var(--warn);margin-top:12px}
 </div>
 </main>
 <script>
-/* ===== Admin: same Firebase config as record.html ===== */
-var CONFIG={apiKey:"AIzaSyDsDEITc4Roz1u1QECgP5RiUEGHpxR7qZs",authDomain:"videp-215f2.firebaseapp.com",projectId:"videp-215f2",storageBucket:"videp-215f2.firebasestorage.app",messagingSenderId:"171940835838",appId:"1:171940835838:web:7414bbda30089dc68990af"};
-/* ====================================================== */
+/* ===== Same values as record.html ===== */
+var SUPABASE_URL="https://uohfxdllliofrhsgwvwf.supabase.co";
+var SUPABASE_KEY="sb_publishable_vdlbF8SV7cq1CHsFUujvRQ_0utYUtQI";
+/* ====================================== */
 (function(){
 function $(i){return document.getElementById(i)}
 function pad(n){return n<10?'0'+n:''+n}
 function clock(d){return pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds())}
-if(typeof firebase==='undefined'||CONFIG.apiKey.indexOf('YOUR_')===0){$('lerr').textContent='Firebase is not set up yet. Paste your project config into this file.';return}
-firebase.initializeApp(CONFIG);
-var auth=firebase.auth(),files=[],subs=[],cur=-1,poll=null,viewed={};
+if(typeof supabase==='undefined'||SUPABASE_URL.indexOf('YOUR_')===0){$('lerr').textContent='Supabase is not set up. Check SUPABASE_URL and SUPABASE_KEY in this file.';return}
+var sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY,{auth:{storageKey:'sb-admin-session'}});
+var B='recordings',files=[],subs=[],cur=-1,poll=null,viewed={};
 var RX=/^(.+)_(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})_p(\d+)_d(\d+)\.webm$/;
 
-$('google').addEventListener('click',function(){
-  $('lerr').textContent='';
-  auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(function(){$('lerr').textContent='Google sign in failed or was closed. Try again.'});
-});
 $('signin').addEventListener('click',function(){
   $('lerr').textContent='';
-  auth.signInWithEmailAndPassword($('em').value.trim(),$('pw').value).catch(function(){$('lerr').textContent='Sign in failed. Check the email and password.'});
+  sb.auth.signInWithPassword({email:$('em').value.trim(),password:$('pw').value}).then(function(r){
+    if(r.error)$('lerr').textContent='Sign in failed. Check the email and password.';
+  });
 });
-$('out').addEventListener('click',function(){auth.signOut()});
-auth.onAuthStateChanged(function(u){
-  var ok=!!u&&!u.isAnonymous;$('login').hidden=ok;$('app').hidden=!ok;
-  clearInterval(poll);if(ok){load();poll=setInterval(function(){load(true)},60000)}
+$('out').addEventListener('click',function(){sb.auth.signOut()});
+sb.auth.onAuthStateChange(function(evt,session){
+  var ok=!!session&&!(session.user&&session.user.is_anonymous);
+  $('login').hidden=ok;$('app').hidden=!ok;
+  clearInterval(poll);
+  if(ok){setTimeout(function(){load(false)},0);poll=setInterval(function(){load(true)},60000)}
 });
 $('reload').addEventListener('click',function(){load(false)});
 
@@ -108,13 +107,15 @@ function msg(t){$('fmsg').textContent=t}
 function picked(){return files.filter(function(f){return f.cb&&f.cb.checked})}
 function load(auto){
   if(auto&&picked().length)return;
-  firebase.storage().ref('recordings').listAll().then(function(r){
+  sb.storage.from(B).list('',{limit:1000,sortBy:{column:'name',order:'asc'}}).then(function(r){
+    if(r.error)throw r.error;
     var list=[];
-    r.items.forEach(function(it){var m=it.name.match(RX);if(!m)return;
-      list.push({ref:it,name:it.name,worker:m[1].replace(/_/g,' '),start:new Date(+m[2],m[3]-1,+m[4],+m[5],+m[6],+m[7]),dur:+m[9],size:0})});
-    return Promise.all(list.map(function(f){return f.ref.getMetadata().then(function(md){f.size=+md.size}).catch(function(){})})).then(function(){files=list;draw()});
-  }).catch(function(){$('sum').textContent='Could not load recordings. Check the Storage rules and that you signed in with the admin email.'});
+    r.data.forEach(function(it){var m=it.name.match(RX);if(!m)return;
+      list.push({name:it.name,worker:m[1].replace(/_/g,' '),start:new Date(+m[2],m[3]-1,+m[4],+m[5],+m[6],+m[7]),dur:+m[9],size:(it.metadata&&+it.metadata.size)||0})});
+    files=list;draw();
+  }).catch(function(){$('sum').textContent='Could not load recordings. Check the storage policies and that you signed in with the admin email.'});
 }
+function urlOf(f){return sb.storage.from(B).createSignedUrl(f.name,3600).then(function(r){if(r.error)throw r.error;return r.data.signedUrl})}
 function draw(){
   var total=files.reduce(function(a,f){return a+f.size},0),t=$('ft');
   $('sum').textContent=files.length?files.length+' files, '+fmtMB(total)+' used.':'No recordings yet.';
@@ -132,7 +133,7 @@ function draw(){
 }
 function saveBlob(b,n){var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=n;document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(a.href)},60000)}
 function dlOne(f){ // true only if a real file was saved
-  return f.ref.getDownloadURL().then(function(url){
+  return urlOf(f).then(function(url){
     return fetch(url).then(function(r){if(!r.ok)throw 0;return r.blob()}).then(function(b){saveBlob(b,f.name);return true})
       .catch(function(){window.open(url,'_blank');return false});
   });
@@ -142,17 +143,19 @@ function dlAll(list){
   return list.reduce(function(c,f,i){return c.then(function(){msg('Downloading '+(i+1)+' of '+list.length+'…');return dlOne(f)}).then(function(r){if(r)ok.push(f)})},Promise.resolve()).then(function(){return ok});
 }
 function delAll(list){
-  return Promise.all(list.map(function(f){return f.ref.delete()}))
-    .then(function(){msg('Deleted '+list.length+' file'+(list.length>1?'s':'')+'.');return true})
-    .catch(function(){msg('Some files could not be deleted. Check that the Storage rules allow the admin to delete.');return false})
+  return sb.storage.from(B).remove(list.map(function(f){return f.name})).then(function(r){
+    if(r.error)throw r.error;
+    if(!r.data||r.data.length<list.length)throw 0;
+    msg('Deleted '+list.length+' file'+(list.length>1?'s':'')+'.');return true;
+  }).catch(function(){msg('Some files could not be deleted. Check that the delete policy was added.');return false})
     .then(function(ok){load(false);return ok});
 }
 $('dl').addEventListener('click',function(){var p=picked();if(!p.length){msg('Select files first.');return}
   dlAll(p).then(function(ok){msg(ok.length===p.length?'Downloaded '+ok.length+' files. Check your Downloads folder.':ok.length+' of '+p.length+' saved as files. The rest opened in a new tab because downloads are not enabled yet (see setup).')})});
 $('del').addEventListener('click',function(){var p=picked();if(!p.length){msg('Select files first.');return}
-  if(confirm('Permanently delete '+p.length+' file(s) from Firebase? This cannot be undone.'))delAll(p)});
+  if(confirm('Permanently delete '+p.length+' file(s) from storage? This cannot be undone.'))delAll(p)});
 $('dd').addEventListener('click',function(){var p=picked();if(!p.length){msg('Select files first.');return}
-  if(!confirm('Download '+p.length+' file(s), then delete them from Firebase?'))return;
+  if(!confirm('Download '+p.length+' file(s), then delete them from storage?'))return;
   dlAll(p).then(function(ok){
     if(!ok.length){msg('Nothing was saved, so nothing was deleted. Downloads are not enabled yet (see setup).');return}
     msg('Saved '+ok.length+' of '+p.length+'. Deleting the saved ones…');delAll(ok)})});
@@ -195,7 +198,7 @@ function show(i){
     var box=document.createElement('div'),lb=document.createElement('p'),v=document.createElement('video');
     lb.textContent=f.worker;v.controls=true;v.muted=true;box.appendChild(lb);box.appendChild(v);$('clips').appendChild(box);
     var at=(s.d-f.start)/1000,from=Math.max(0,at-lead),to=at+aft;
-    f.ref.getDownloadURL().then(function(url){
+    urlOf(f).then(function(url){
       v.preload='auto';v.src=url;
       ready(v,function(){v.currentTime=from;v.play();v.addEventListener('timeupdate',function(){if(v.currentTime>=to)v.pause()})});
     });

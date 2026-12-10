@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Record</title>
-<meta name="claude:search" content="A minimal screen recording page. The worker agrees to a short notice, then presses one big Record button. Video is saved in ten-minute segments and uploaded to cloud storage, or saved to Downloads if upload isn’t set up.">
+<meta name="claude:search" content="A minimal screen recording page. The worker agrees to a short notice, then presses one big Record button. Video is saved in five-minute segments and uploaded to cloud storage, or saved to Downloads if upload isn’t set up.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <style>
 :root{--bg:#f4f5f2;--panel:#fff;--ink:#1d2421;--muted:#66726b;--line:#d8ddd8;--accent:#1f6f54;--rec:#c0392b;
@@ -32,9 +32,7 @@ input[type=text]{width:100%;padding:9px 10px;border:1px solid var(--line);border
 @media (prefers-reduced-motion:reduce){#rb.on{animation:none}}
 #timer{font:600 22px Consolas,"Courier New",monospace;min-height:32px}
 </style>
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-storage-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 </head>
 <body>
 
@@ -58,8 +56,9 @@ input[type=text]{width:100%;padding:9px 10px;border:1px solid var(--line);border
 /* ===== Admin: fill these in (see setup notes). Leave as is to save files to Downloads only. ===== */
 var COMPANY="your company";
 var SEGMENT_MIN=5;
-var VIDEO_KBPS=200; // lower = smaller files (try 120 to 300)
-var CONFIG={apiKey:"AIzaSyDsDEITc4Roz1u1QECgP5RiUEGHpxR7qZs",authDomain:"videp-215f2.firebaseapp.com",projectId:"videp-215f2",storageBucket:"videp-215f2.firebasestorage.app",messagingSenderId:"171940835838",appId:"1:171940835838:web:7414bbda30089dc68990af"};
+var VIDEO_KBPS=120; // lower = smaller files (try 120 to 300)
+var SUPABASE_URL="https://uohfxdllliofrhsgwvwf.supabase.co";
+var SUPABASE_KEY="sb_publishable_vdlbF8SV7cq1CHsFUujvRQ_0utYUtQI";
 /* ================================================================================================ */
 (function(){
 function $(i){return document.getElementById(i)}
@@ -68,8 +67,8 @@ function stamp(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDa
 function msg(t,bad){$('msg').textContent=t;$('msg').className='muted'+(bad?' err':'')}
 $('co').textContent=COMPANY;
 
-var cloud=false;
-try{if(typeof firebase!=='undefined'&&CONFIG.apiKey.indexOf('YOUR_')!==0){firebase.initializeApp(CONFIG);cloud=true}}catch(e){}
+var cloud=false,sb=null;
+try{if(typeof supabase!=='undefined'&&SUPABASE_URL.indexOf('YOUR_')!==0){sb=supabase.createClient(SUPABASE_URL,SUPABASE_KEY,{auth:{storageKey:'sb-worker-session'}});cloud=true}}catch(e){}
 
 var name='';try{$('name').value=localStorage.getItem('rec_name')||''}catch(e){}
 function gate(){$('agree').disabled=!($('name').value.trim()&&$('ok').checked)}
@@ -85,10 +84,12 @@ function local(blob,fn){var a=document.createElement('a');a.href=URL.createObjec
 function ship(blob,fn){
   if(!cloud){local(blob,fn);msg('Saved to Downloads.');return}
   pending++;msg('Uploading…');
-  var ready=firebase.auth().currentUser?Promise.resolve():firebase.auth().signInAnonymously();
-  ready.then(function(){return firebase.storage().ref('recordings/'+fn).put(blob,{contentType:'video/webm'})})
-   .then(function(){sent++;msg('Uploaded '+sent+' file'+(sent>1?'s':'')+'.')})
-   .catch(function(){local(blob,fn);msg('Upload failed. File saved to Downloads, please send it to your manager.',true)})
+  sb.auth.getSession().then(function(r){
+    if(r.data&&r.data.session)return;
+    return sb.auth.signInAnonymously().then(function(x){if(x.error)throw x.error});
+  }).then(function(){return sb.storage.from('recordings').upload(fn,blob,{contentType:'video/webm'})})
+   .then(function(r){if(r.error)throw r.error;sent++;msg('Uploaded '+sent+' file'+(sent>1?'s':'')+'.')})
+   .catch(function(e){console.error(e);local(blob,fn);msg('Upload failed ('+String((e&&e.message)||'unknown').slice(0,70)+'). File saved to Downloads, please send it to your manager.',true)})
    .then(function(){pending--});
 }
 function save(){
