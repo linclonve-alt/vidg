@@ -30,6 +30,7 @@ input[type=text]{width:100%;padding:9px 10px;border:1px solid var(--line);border
 #rb.on{animation:pulse 1.6s infinite}
 @keyframes pulse{50%{box-shadow:0 0 0 10px rgba(192,57,43,.18)}}
 @media (prefers-reduced-motion:reduce){#rb.on{animation:none}}
+#state{font-weight:600;margin:8px 0 2px}#state.rec{color:var(--rec)}#log{text-align:left;margin-top:10px;font-size:13px}.lg{display:flex;gap:8px;justify-content:space-between;align-items:center;padding:6px 0;border-top:1px solid var(--line)}.lg.ok b{color:var(--accent)}.lg.fail b{color:var(--rec)}
 #timer{font:600 22px Consolas,"Courier New",monospace;min-height:32px}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
@@ -49,6 +50,7 @@ input[type=text]{width:100%;padding:9px 10px;border:1px solid var(--line);border
   <p class="muted">Hi, <span id="who"></span></p>
   <button id="rb" aria-live="polite">Record</button>
   <div id="timer"></div>
+  <div id="state">Not recording yet.</div><div class="muted" id="stat"></div><div id="log"></div>
   <p class="muted" id="msg">Choose your entire screen when asked.</p>
 </div>
 
@@ -81,23 +83,50 @@ $('agree').addEventListener('click',function(){
 var stream=null,rec=null,active=false,seg=null,tick=null,t0=0,part=0,segStart=null,chunks=[],pending=0,sent=0;
 
 function local(blob,fn){var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=fn;document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(a.href)},60000)}
-function ship(blob,fn){
-  if(!cloud){local(blob,fn);msg('Saved to Downloads.');return}
-  pending++;msg('Uploading…');
-  sb.auth.getSession().then(function(r){
-    if(r.data&&r.data.session)return;
-    return sb.auth.signInAnonymously().then(function(x){if(x.error)throw x.error});
-  }).then(function(){return sb.storage.from('recordings').upload(fn,blob,{contentType:'video/webm'})})
-   .then(function(r){if(r.error)throw r.error;sent++;msg('Uploaded '+sent+' file'+(sent>1?'s':'')+'.')})
-   .catch(function(e){console.error(e);local(blob,fn);msg('Upload failed ('+String((e&&e.message)||'unknown').slice(0,70)+'). File saved to Downloads, please send it to your manager.',true)})
-   .then(function(){pending--});
+var logs=[];
+try{logs=JSON.parse(localStorage.getItem('rec_log')||'[]').map(function(x){x.at=new Date(x.at);if(x.st==='up'){x.st='fail';x.err='Page closed before the upload finished'}return x})}catch(e){}
+function persist(){try{localStorage.setItem('rec_log',JSON.stringify(logs.slice(0,20).map(function(e){return{fn:e.fn,size:e.size,st:e.st,at:e.at,err:e.err,part:e.part}})))}catch(x){}}
+function ship(blob,fn,pn){
+  var e={fn:fn,size:blob.size,st:'up',at:new Date(),blob:blob,part:pn};logs.unshift(e);
+  if(!cloud){local(blob,fn);e.st='local';e.blob=null;draw();return}
+  send(e);
+}
+function send(e){
+  e.st='up';e.err='';pending++;draw();
+  sb.auth.getSession().then(function(r){if(r.data&&r.data.session)return;return sb.auth.signInAnonymously().then(function(x){if(x.error)throw x.error})})
+   .then(function(){return sb.storage.from('recordings').upload(e.fn,e.blob,{contentType:'video/webm'})})
+   .then(function(r){if(r.error)throw r.error;e.st='ok';e.blob=null;sent++})
+   .catch(function(er){
+     var m=String((er&&er.message)||'unknown');
+     if(/already exists|duplicate/i.test(m)){e.st='ok';e.blob=null;return}
+     console.error(er);e.st='fail';e.err=m.slice(0,70);if(!e.saved){e.saved=true;local(e.blob,e.fn)}})
+   .then(function(){pending--;draw()});
+}
+function draw(){
+  var ok=0,up=0,bad=0;logs.forEach(function(e){if(e.st==='ok')ok++;else if(e.st==='up')up++;else if(e.st==='fail')bad++});
+  $('stat').textContent=logs.length?'Uploaded: '+ok+'  |  Uploading: '+up+'  |  Failed: '+bad:'';
+  var L=$('log');L.innerHTML='';
+  logs.slice(0,8).forEach(function(e){
+    var d=document.createElement('div'),l=document.createElement('span'),r=document.createElement('b');d.className='lg '+e.st;
+    l.textContent=pad(e.at.getHours())+':'+pad(e.at.getMinutes())+'  part '+(e.part||'?')+' ('+(e.size/1048576).toFixed(1)+' MB)';
+    r.textContent=e.st==='ok'?'✓ Uploaded':e.st==='up'?'Uploading…':e.st==='local'?'Saved to Downloads':'✗ Failed: '+(e.err||'');
+    d.appendChild(l);d.appendChild(r);
+    if(e.st==='fail'&&e.blob){var b=document.createElement('button');b.textContent='Retry';b.className='go';b.style.cssText='width:auto;padding:3px 10px;font-size:13px';b.addEventListener('click',function(){send(e)});d.appendChild(b)}
+    L.appendChild(d);
+  });
+  persist();tickUI();
+}
+function tickUI(){
+  var s=$('state'),bad=logs.some(function(e){return e.st==='fail'});
+  if(active){var left=Math.max(0,SEGMENT_MIN*60-Math.floor((Date.now()-segStart)/1000));s.className='rec';s.textContent='● Recording part '+(part+1)+'. It saves and uploads in '+pad(Math.floor(left/60))+':'+pad(left%60)+'.'+(pending?' Uploading the previous part…':'')}
+  else{s.className='';s.textContent=pending?'Stopped. Uploading the last part. Keep this page open.':!logs.length?'Not recording yet.':bad?'Stopped. Some uploads failed, see below.':!cloud?'Stopped. Files were saved to Downloads.':'Stopped. Everything is uploaded.'}
 }
 function save(){
   if(!chunks.length)return;
   part++;
   var who=name.replace(/[^\w-]+/g,'_')||'worker';
   var secs=Math.max(1,Math.round((Date.now()-segStart)/1000));
-  ship(new Blob(chunks,{type:'video/webm'}),who+'_'+stamp(segStart)+'_p'+part+'_d'+secs+'.webm');
+  ship(new Blob(chunks,{type:'video/webm'}),who+'_'+stamp(segStart)+'_p'+part+'_d'+secs+'.webm',part);
 }
 function begin(){
   chunks=[];segStart=new Date();
@@ -111,7 +140,7 @@ function begin(){
 function done(){
   clearTimeout(seg);clearInterval(tick);
   if(stream)stream.getTracks().forEach(function(t){t.stop()});
-  stream=null;active=false;$('rb').classList.remove('on');$('rb').textContent='Record';$('timer').textContent='';
+  stream=null;active=false;$('rb').classList.remove('on');$('rb').textContent='Record';$('timer').textContent='';draw();
 }
 function stopAll(){active=false;clearTimeout(seg);if(rec&&rec.state==='recording')rec.stop();else done()}
 
@@ -121,10 +150,11 @@ function start(){
     stream=s;active=true;part=0;sent=0;t0=Date.now();
     s.getVideoTracks()[0].addEventListener('ended',function(){if(active)stopAll()});
     $('rb').classList.add('on');$('rb').textContent='Stop';msg('Recording. Keep this tab open.');
-    tick=setInterval(function(){var x=Math.floor((Date.now()-t0)/1000);$('timer').textContent=pad(Math.floor(x/3600))+':'+pad(Math.floor(x%3600/60))+':'+pad(x%60)},1000);
-    begin();
+    tick=setInterval(function(){var x=Math.floor((Date.now()-t0)/1000);$('timer').textContent=pad(Math.floor(x/3600))+':'+pad(Math.floor(x%3600/60))+':'+pad(x%60);tickUI()},1000);
+    begin();tickUI();
   }).catch(function(){msg('Screen sharing was cancelled.',true)});
 }
+draw();
 $('rb').addEventListener('click',function(){active?stopAll():start()});
 window.addEventListener('beforeunload',function(e){if(active||pending>0){e.preventDefault();e.returnValue=''}});
 })();

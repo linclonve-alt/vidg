@@ -29,6 +29,8 @@ button.on{border-color:var(--accent);outline:2px solid var(--accent)}
 .clips p{margin:0 0 4px;font-weight:600}video{width:100%;background:#000;border-radius:8px}
 .scroll{overflow-x:auto;max-height:300px;overflow-y:auto}table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:4px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
 /*res*/.res{font-size:14px;margin-top:4px}.res.ok{color:var(--accent);font-weight:600}.res.bad{color:var(--warn)}
+#bar{position:sticky;top:0;z-index:5;background:var(--panel);border:1px solid var(--accent);border-radius:10px;padding:10px 14px;margin-bottom:14px}.trk{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin-top:6px}#barFill{height:100%;width:0;background:var(--accent);transition:width .3s}#barFill.ind{width:35%;animation:sl 1.1s linear infinite}@keyframes sl{from{margin-left:-35%}to{margin-left:100%}}#bar button{margin:8px 0 0}
+button:disabled{opacity:.5;cursor:not-allowed}
 button.danger{background:var(--warn);border-color:var(--warn);margin-top:12px}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
@@ -44,6 +46,7 @@ button.danger{background:var(--warn);border-color:var(--warn);margin-top:12px}
 </section>
 
 <div id="app" hidden>
+  <div id="bar" hidden><div id="barTxt"></div><div class="trk"><div id="barFill"></div></div><button class="alt" id="cancel" hidden>Cancel</button></div>
   <h1>Submit review</h1>
   <section class="panel">
     <h2>Uploaded recordings</h2>
@@ -218,8 +221,12 @@ function show(i){
   });
 }
 /* ===== AI check: frames around each submit time -> Edge Function 'analyze' ===== */
-var OFFS=[-8,-5,-3,-1,1,3,6],busy=false;
-var LBL={submitted:['Submitted','ok'],likely_reload:['Likely reload','bad'],not_on_task:['Not on task','bad'],uncertain:['Uncertain, watch the clip',''],error:['Analysis failed','bad']};
+var OFFS=[-8,-5,-3,-1,1,3,6],busy=false,cancel=false,hideT=null;
+function prog(t,p){var b=$('bar');clearTimeout(hideT);b.hidden=false;$('cancel').hidden=false;if(t!=null)$('barTxt').textContent=t;var f=$('barFill');if(p==null){f.className='ind'}else{f.className='';f.style.width=Math.max(2,Math.min(100,p))+'%'}}
+function progDone(t){$('barTxt').textContent=t;$('barFill').className='';$('barFill').style.width='100%';$('cancel').hidden=true;hideT=setTimeout(function(){$('bar').hidden=true},20000)}
+function lock(on){['roiBtn','scan','ver','ana','aall','find'].forEach(function(id){$(id).disabled=on});if(!on){$('scan').disabled=!roi;$('ver').disabled=!evs.length;$('aall').disabled=!subs.length}}
+$('cancel').addEventListener('click',function(){cancel=true;$('barTxt').textContent='Cancelling after the current step…'});
+var LBL={submitted:['Submitted','ok'],likely_reload:['Likely reload','bad'],not_on_task:['Not on task','bad'],uncertain:['Uncertain, watch the clip',''],error:['Analysis failed','bad'],checking:['Checking with AI…','']};
 function lbl(s){
   var b=s.d.toLocaleDateString()+' '+clock(s.d)+' ('+(s.cover.length?s.cover.length+' screen'+(s.cover.length>1?'s':''):'no footage')+')';
   if(s.res&&s.cover.length){
@@ -282,16 +289,16 @@ function runSub(i){
 $('ana').addEventListener('click',function(){
   if(busy||cur<0||!subs[cur])return;
   if(!subs[cur].cover.length){return}
-  busy=true;$('ana').disabled=true;
-  runSub(cur).then(function(){busy=false;$('ana').disabled=false});
+  busy=true;cancel=false;lock(true);prog('Analyzing this submit. About 10 seconds per screen.',null);
+  runSub(cur).then(function(){busy=false;lock(false);progDone('Analysis finished.')});
 });
 $('aall').addEventListener('click',function(){
   if(busy||!subs.length)return;
-  busy=true;$('aall').disabled=true;$('ana').disabled=true;
-  subs.reduce(function(c,s,i){return c.then(function(){$('info').textContent='Analyzing submit '+(i+1)+' of '+subs.length+'…';return runSub(i)})},Promise.resolve()).then(function(){
+  busy=true;cancel=false;lock(true);
+  subs.reduce(function(c,s,i){return c.then(function(){if(cancel)return;prog('Analyzing submit '+(i+1)+' of '+subs.length+'. About 10 seconds each.',i/subs.length*100);$('info').textContent='Analyzing submit '+(i+1)+' of '+subs.length+'…';return runSub(i)})},Promise.resolve()).then(function(){
     var ok=0,total=0;subs.forEach(function(s){if(!s.cover.length)return;total++;if(s.cover.some(function(f){return s.res&&s.res[f.name]&&s.res[f.name].verdict==='submitted'}))ok++});
     $('info').textContent='Analysis done. '+ok+' of '+total+' submits with footage were confirmed on at least one screen.';
-    busy=false;$('aall').disabled=false;$('ana').disabled=false;
+    busy=false;lock(false);progDone(cancel?'Cancelled.':'Analysis finished.');
   });
 });
 
@@ -299,10 +306,10 @@ $('aall').addEventListener('click',function(){
 var roi=null,evs=[];
 $('roiBtn').addEventListener('click',function(){
   var p=picked();if(!p.length){$('sinfo').textContent='Tick a recording in the table first.';return}
-  loadVideo(p[0]).then(function(v){return seekTo(v,Math.min(2,p[0].dur/2)).then(function(){
+  prog('Loading a frame from the video…',null);loadVideo(p[0]).then(function(v){return seekTo(v,Math.min(2,p[0].dur/2)).then(function(){
     var c=$('roiCv');c.width=800;c.height=Math.round(800*v.videoHeight/v.videoWidth);c.getContext('2d').drawImage(v,0,0,c.width,c.height);
-    $('roiBox').hidden=false;$('sinfo').textContent='Drag a box around the big output picture (the middle image).'})
-  }).catch(function(e){$('sinfo').textContent='Could not load: '+e.message});
+    $('roiBox').hidden=false;$('sinfo').textContent='Drag a box around the big output picture (the middle image).';progDone('Frame ready. Drag a box around the big middle picture.')})
+  }).catch(function(e){$('sinfo').textContent='Could not load: '+e.message;progDone('Could not load the video: '+e.message)});
 });
 (function(){var c=$('roiCv'),r=$('roiRect'),a=null;
   function pos(e){var b=c.getBoundingClientRect();return{x:Math.min(1,Math.max(0,(e.clientX-b.left)/b.width)),y:Math.min(1,Math.max(0,(e.clientY-b.top)/b.height))}}
@@ -313,14 +320,14 @@ $('roiBtn').addEventListener('click',function(){
   c.addEventListener('pointerup',function(e){if(!a)return;var b=box(pos(e));a=null;
     if(b.w>.03&&b.h>.03){roi=b;paint(b);$('scan').disabled=false;$('sinfo').textContent='Box set. Tick the recordings and press Scan.'}});
 })();
-function scanFile(f,thr){
+function scanFile(f,thr,cb){
   return loadVideo(f).then(function(v){return new Promise(function(res,rej){
     if(!v.requestVideoFrameCallback){rej(new Error('Use Chrome or Edge for scanning'));return}
     var cv=document.createElement('canvas');cv.width=48;cv.height=27;
-    var cx=cv.getContext('2d',{willReadFrequently:true}),prev=null,last=-9,lastT=-9,out=[],fin=false;
+    var cx=cv.getContext('2d',{willReadFrequently:true}),prev=null,last=-9,lastT=-9,lastCb=-9,out=[],fin=false;
     function end(){if(fin)return;fin=true;v.pause();v.removeAttribute('src');v.load();res(out)}
     function step(now,md){
-      var t=md.mediaTime;
+      var t=md.mediaTime;if(cancel){end();return}if(cb&&t-lastCb>=1){lastCb=t;cb(Math.min(1,t/(f.dur||1)))}
       if(t-lastT>=0.5){lastT=t;
         cx.drawImage(v,roi.x*v.videoWidth,roi.y*v.videoHeight,roi.w*v.videoWidth,roi.h*v.videoHeight,0,0,48,27);
         var d=cx.getImageData(0,0,48,27).data,g=new Uint8Array(1296),i;
@@ -353,29 +360,35 @@ function drawScan(){
 }
 $('scan').addEventListener('click',function(){
   var p=picked().sort(function(a,b){return a.start-b.start});if(!p.length||!roi||busy)return;
-  busy=true;evs=[];var thr=(+$('thr').value||6)/100;
+  busy=true;cancel=false;lock(true);evs=[];var thr=(+$('thr').value||6)/100;
   p.reduce(function(c,f,i){return c.then(function(){
-    $('sinfo').textContent='Scanning '+(i+1)+' of '+p.length+' ('+f.worker+'). Keep this tab open and visible.';
-    return scanFile(f,thr).then(function(r){r.forEach(function(x){evs.push({f:f,t:x.t,at:new Date(f.start.getTime()+x.t*1000)})});drawScan()},function(e){$('sinfo').textContent='Skipped '+f.name+': '+e.message});
-  })},Promise.resolve()).then(function(){busy=false;$('ver').disabled=!evs.length;sum('Scan done. ')});
+    if(cancel)return;prog('Scanning file '+(i+1)+' of '+p.length+' ('+f.worker+'). Keep this tab open and visible.',i/p.length*100);
+    return scanFile(f,thr,function(fr){prog(null,(i+fr)/p.length*100)}).then(function(r){r.forEach(function(x){evs.push({f:f,t:x.t,at:new Date(f.start.getTime()+x.t*1000)})});drawScan()},function(e){$('sinfo').textContent='Skipped '+f.name+': '+e.message});
+  })},Promise.resolve()).then(function(){busy=false;lock(false);sum('Scan done. ');progDone((cancel?'Scan cancelled. ':'Scan finished. ')+evs.length+' task changes found. Now press 3. Verify with AI.')});
 });
 $('ver').addEventListener('click',function(){
-  if(busy)return;busy=true;$('ver').disabled=true;var stop=false,groups={};
-  evs.forEach(function(e){if(!e.v||e.v==='error')(groups[e.f.name]=groups[e.f.name]||[]).push(e)});
+  if(busy)return;busy=true;cancel=false;lock(true);var stop=false,groups={},done=0,tot=0,jobs=0,jn=0;
+  evs.forEach(function(e){if(!e.v||e.v==='error'){(groups[e.f.name]=groups[e.f.name]||[]).push(e);tot++}});
+  Object.keys(groups).forEach(function(k){jobs+=Math.ceil(groups[k].length/4)});
+  if(!tot){busy=false;lock(false);progDone('Nothing left to verify.');return}
+  prog('Starting AI check of '+tot+' moments…',0);
   Object.keys(groups).reduce(function(c,nm){return c.then(function(){
-    var list=groups[nm],f=list[0].f,chunks=[];if(stop)return;
+    var list=groups[nm],f=list[0].f,chunks=[];if(stop||cancel)return;
     for(var i=0;i<list.length;i+=4)chunks.push(list.slice(i,i+4));
+    prog('Loading video for '+f.worker+'…',jn/jobs*100);
     return loadVideo(f).then(function(v){
       return chunks.reduce(function(c2,ch){return c2.then(function(){
-        if(stop)return;var body=[];
+        if(stop||cancel)return;var body=[];jn++;
+        ch.forEach(function(e){e.v='checking'});drawScan();
+        prog('AI check: batch '+jn+' of '+jobs+' ('+done+' of '+tot+' moments done). Each batch takes 10 to 20 seconds.',(jn-1)/jobs*100);
         return ch.reduce(function(c3,e,k){return c3.then(function(){return grabFrames(v,e.t,f.dur,[-4,-1,2]).then(function(fr){body.push({id:k,frames:fr})})})},Promise.resolve())
           .then(function(){return new Promise(function(r){setTimeout(r,4000)})})
           .then(function(){return callBody({events:body})})
-          .then(function(d){(d.results||[]).forEach(function(r){var e=ch[r.id];if(e){e.v=r.verdict;e.why=r.reason}});drawScan();sum('Verifying. ')},
-            function(er){var m=String((er&&er.message)||er);if(/limit/i.test(m))stop=true;ch.forEach(function(e){e.v='error';e.why=m.slice(0,100)});drawScan()});
+          .then(function(d){(d.results||[]).forEach(function(r){var e=ch[r.id];if(e){e.v=r.verdict;e.why=r.reason}});ch.forEach(function(e){if(e.v==='checking'){e.v='uncertain';e.why='No answer returned'}});done+=ch.length;drawScan();sum('Verifying. ')},
+            function(er){var m=String((er&&er.message)||er);if(/limit/i.test(m))stop=true;ch.forEach(function(e){e.v='error';e.why=m.slice(0,100)});done+=ch.length;drawScan()});
       })},Promise.resolve());
     },function(er){list.forEach(function(e){e.v='error';e.why=String(er.message)});drawScan()});
-  })},Promise.resolve()).then(function(){busy=false;$('ver').disabled=false;sum(stop?'Stopped at the free AI limit; press Verify again later. ':'Done. ')});
+  })},Promise.resolve()).then(function(){busy=false;lock(false);var m=stop?'Stopped at the free AI limit. Press Verify again later; it continues where it stopped.':cancel?'Cancelled.':'AI check finished.';sum(m+' ');progDone(m)});
 });
 
 $('rev').addEventListener('click',function(){
