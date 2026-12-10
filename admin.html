@@ -54,6 +54,16 @@ button.danger{background:var(--warn);border-color:var(--warn);margin-top:12px}
     <p class="muted" id="fmsg"></p>
   </section>
   <section class="panel">
+    <h2>Auto scan (no export needed)</h2>
+    <p class="muted">Tick recordings in the table above. Draw a box around the big middle output picture, then scan. It finds every moment that picture changes, and AI then checks which were real submits.</p>
+    <button class="alt" id="roiBtn">1. Pick the picture box</button>
+    <div id="roiBox" hidden style="position:relative;margin-top:8px;max-width:640px"><canvas id="roiCv" style="width:100%;display:block;cursor:crosshair"></canvas><div id="roiRect" style="position:absolute;border:2px solid var(--warn);pointer-events:none"></div></div>
+    <label for="thr">Sensitivity: change threshold % (lower finds more)</label><input type="number" id="thr" value="6" min="1" max="50" style="max-width:120px">
+    <button id="scan" disabled>2. Scan ticked recordings</button><button class="alt" id="ver" disabled>3. Verify with AI</button>
+    <p class="muted" id="sinfo"></p>
+    <div class="scroll"><table id="st"></table></div><div id="sw" style="max-width:640px"></div>
+  </section>
+  <section class="panel">
     <h2>Submit times</h2>
     <label for="times">Paste the submit time column from the platform export, one per line</label>
     <textarea id="times" rows="5" placeholder="2026-12-10 09:14:32"></textarea>
@@ -226,8 +236,8 @@ function setRes(i,f){
   for(var k=0;k<els.length;k++)if(els[k].dataset.f===f.name){renderRes(els[k],subs[i].res[f.name]||{verdict:'uncertain'})}
 }
 function seekTo(v,t){return new Promise(function(res){var d=false;function fin(){if(d)return;d=true;v.removeEventListener('seeked',fin);res()}v.addEventListener('seeked',fin);setTimeout(fin,8000);v.currentTime=t})}
-function grabFrames(v,at,dur){
-  var out=[],offs=OFFS.filter(function(o){var t=at+o;return t>=0&&t<=dur+1});
+function grabFrames(v,at,dur,o0){
+  var out=[],offs=(o0||OFFS).filter(function(o){var t=at+o;return t>=0&&t<=dur+1});
   return offs.reduce(function(c,o){return c.then(function(){return seekTo(v,Math.max(0,at+o)).then(function(){
     var w=Math.min(v.videoWidth||1280,1280),h=Math.round(w*(v.videoHeight||720)/(v.videoWidth||1280)),cv=document.createElement('canvas');
     cv.width=w;cv.height=h;cv.getContext('2d').drawImage(v,0,0,w,h);
@@ -242,8 +252,9 @@ function loadVideo(f){
     ready(v,function(){clearTimeout(to);res(v)});v.src=url;
   })});
 }
-function callFn(worker,frames){
-  return sb.functions.invoke('analyze',{body:{worker:worker,frames:frames}}).then(function(r){
+function callFn(worker,frames){return callBody({worker:worker,frames:frames})}
+function callBody(body){
+  return sb.functions.invoke('analyze',{body:body}).then(function(r){
     if(r.error){
       var c=r.error.context;
       if(c&&c.json)return c.json().then(function(j){throw new Error(j.error||r.error.message)},function(){throw new Error(r.error.message)});
@@ -282,6 +293,89 @@ $('aall').addEventListener('click',function(){
     $('info').textContent='Analysis done. '+ok+' of '+total+' submits with footage were confirmed on at least one screen.';
     busy=false;$('aall').disabled=false;$('ana').disabled=false;
   });
+});
+
+/* ===== Auto scan: find task-picture changes, then AI-verify ===== */
+var roi=null,evs=[];
+$('roiBtn').addEventListener('click',function(){
+  var p=picked();if(!p.length){$('sinfo').textContent='Tick a recording in the table first.';return}
+  loadVideo(p[0]).then(function(v){return seekTo(v,Math.min(2,p[0].dur/2)).then(function(){
+    var c=$('roiCv');c.width=800;c.height=Math.round(800*v.videoHeight/v.videoWidth);c.getContext('2d').drawImage(v,0,0,c.width,c.height);
+    $('roiBox').hidden=false;$('sinfo').textContent='Drag a box around the big output picture (the middle image).'})
+  }).catch(function(e){$('sinfo').textContent='Could not load: '+e.message});
+});
+(function(){var c=$('roiCv'),r=$('roiRect'),a=null;
+  function pos(e){var b=c.getBoundingClientRect();return{x:Math.min(1,Math.max(0,(e.clientX-b.left)/b.width)),y:Math.min(1,Math.max(0,(e.clientY-b.top)/b.height))}}
+  function box(p){return{x:Math.min(a.x,p.x),y:Math.min(a.y,p.y),w:Math.abs(p.x-a.x),h:Math.abs(p.y-a.y)}}
+  function paint(b){r.style.left=b.x*100+'%';r.style.top=b.y*100+'%';r.style.width=b.w*100+'%';r.style.height=b.h*100+'%'}
+  c.addEventListener('pointerdown',function(e){a=pos(e);c.setPointerCapture(e.pointerId)});
+  c.addEventListener('pointermove',function(e){if(a)paint(box(pos(e)))});
+  c.addEventListener('pointerup',function(e){if(!a)return;var b=box(pos(e));a=null;
+    if(b.w>.03&&b.h>.03){roi=b;paint(b);$('scan').disabled=false;$('sinfo').textContent='Box set. Tick the recordings and press Scan.'}});
+})();
+function scanFile(f,thr){
+  return loadVideo(f).then(function(v){return new Promise(function(res,rej){
+    if(!v.requestVideoFrameCallback){rej(new Error('Use Chrome or Edge for scanning'));return}
+    var cv=document.createElement('canvas');cv.width=48;cv.height=27;
+    var cx=cv.getContext('2d',{willReadFrequently:true}),prev=null,last=-9,lastT=-9,out=[],fin=false;
+    function end(){if(fin)return;fin=true;v.pause();v.removeAttribute('src');v.load();res(out)}
+    function step(now,md){
+      var t=md.mediaTime;
+      if(t-lastT>=0.5){lastT=t;
+        cx.drawImage(v,roi.x*v.videoWidth,roi.y*v.videoHeight,roi.w*v.videoWidth,roi.h*v.videoHeight,0,0,48,27);
+        var d=cx.getImageData(0,0,48,27).data,g=new Uint8Array(1296),i;
+        for(i=0;i<1296;i++)g[i]=(d[i*4]+d[i*4+1]+d[i*4+2])/3;
+        if(prev){var s=0;for(i=0;i<1296;i++)s+=Math.abs(g[i]-prev[i]);s/=1296*255;if(s>thr&&t-last>3){out.push({t:t});last=t}}
+        prev=g;
+      }
+      if(!fin)v.requestVideoFrameCallback(step);
+    }
+    v.addEventListener('ended',end);v.addEventListener('error',function(){rej(new Error('Video error'))});
+    setTimeout(end,(f.dur/8+60)*1000);
+    v.currentTime=0;v.playbackRate=16;v.requestVideoFrameCallback(step);v.play().catch(rej);
+  })});
+}
+function sum(pre){
+  var by={};evs.forEach(function(e){var w=by[e.f.worker]=by[e.f.worker]||{n:0,s:0,r:0};w.n++;if(e.v==='submitted')w.s++;if(e.v==='likely_reload')w.r++});
+  $('sinfo').textContent=(pre||'')+Object.keys(by).map(function(k){var w=by[k];return k+': '+w.n+' task changes'+(w.s||w.r?' ('+w.s+' submits, '+w.r+' reloads)':'')}).join(' | ');
+}
+function watch(e){
+  var w=$('sw'),v=document.createElement('video');w.innerHTML='';v.controls=true;v.muted=true;w.appendChild(v);
+  urlOf(e.f).then(function(u){v.src=u;ready(v,function(){v.currentTime=Math.max(0,e.t-6);v.play();v.addEventListener('timeupdate',function(){if(v.currentTime>=e.t+4)v.pause()})})});
+}
+function drawScan(){
+  var t=$('st');t.innerHTML='<tr><th>Worker</th><th>Time</th><th>Result</th><th></th></tr>';
+  evs.forEach(function(e){
+    var tr=document.createElement('tr'),l=e.v?LBL[e.v]||LBL.uncertain:['Not checked yet',''];
+    [e.f.worker,e.at.toLocaleString(),l[0]+(e.why?': '+e.why:'')].forEach(function(x){var c=document.createElement('td');c.textContent=x;tr.appendChild(c)});
+    var td=document.createElement('td'),b=document.createElement('button');b.className='alt';b.style.margin='0';b.textContent='Watch';b.addEventListener('click',function(){watch(e)});td.appendChild(b);tr.appendChild(td);t.appendChild(tr);
+  });
+}
+$('scan').addEventListener('click',function(){
+  var p=picked().sort(function(a,b){return a.start-b.start});if(!p.length||!roi||busy)return;
+  busy=true;evs=[];var thr=(+$('thr').value||6)/100;
+  p.reduce(function(c,f,i){return c.then(function(){
+    $('sinfo').textContent='Scanning '+(i+1)+' of '+p.length+' ('+f.worker+'). Keep this tab open and visible.';
+    return scanFile(f,thr).then(function(r){r.forEach(function(x){evs.push({f:f,t:x.t,at:new Date(f.start.getTime()+x.t*1000)})});drawScan()},function(e){$('sinfo').textContent='Skipped '+f.name+': '+e.message});
+  })},Promise.resolve()).then(function(){busy=false;$('ver').disabled=!evs.length;sum('Scan done. ')});
+});
+$('ver').addEventListener('click',function(){
+  if(busy)return;busy=true;$('ver').disabled=true;var stop=false,groups={};
+  evs.forEach(function(e){if(!e.v||e.v==='error')(groups[e.f.name]=groups[e.f.name]||[]).push(e)});
+  Object.keys(groups).reduce(function(c,nm){return c.then(function(){
+    var list=groups[nm],f=list[0].f,chunks=[];if(stop)return;
+    for(var i=0;i<list.length;i+=4)chunks.push(list.slice(i,i+4));
+    return loadVideo(f).then(function(v){
+      return chunks.reduce(function(c2,ch){return c2.then(function(){
+        if(stop)return;var body=[];
+        return ch.reduce(function(c3,e,k){return c3.then(function(){return grabFrames(v,e.t,f.dur,[-4,-1,2]).then(function(fr){body.push({id:k,frames:fr})})})},Promise.resolve())
+          .then(function(){return new Promise(function(r){setTimeout(r,4000)})})
+          .then(function(){return callBody({events:body})})
+          .then(function(d){(d.results||[]).forEach(function(r){var e=ch[r.id];if(e){e.v=r.verdict;e.why=r.reason}});drawScan();sum('Verifying. ')},
+            function(er){var m=String((er&&er.message)||er);if(/limit/i.test(m))stop=true;ch.forEach(function(e){e.v='error';e.why=m.slice(0,100)});drawScan()});
+      })},Promise.resolve());
+    },function(er){list.forEach(function(e){e.v='error';e.why=String(er.message)});drawScan()});
+  })},Promise.resolve()).then(function(){busy=false;$('ver').disabled=false;sum(stop?'Stopped at the free AI limit; press Verify again later. ':'Done. ')});
 });
 
 $('rev').addEventListener('click',function(){
